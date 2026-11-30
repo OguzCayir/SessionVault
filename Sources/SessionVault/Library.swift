@@ -17,6 +17,8 @@ enum Filter: Hashable {
     case all, starred, recovered, unsorted, project(String), source(Source)
 }
 
+enum Sort: String, CaseIterable { case newest = "Newest", largest = "Largest", title = "Title" }
+
 final class Library: ObservableObject {
     @Published var sessions: [Session] = []
     @Published var subagents: [String: [Session]] = [:]
@@ -28,6 +30,9 @@ final class Library: ObservableObject {
     @Published var alert: String?
     @Published var cloud = CloudState.read()
     @Published var importing = false
+    @Published var sizes: [String: Int] = [:]
+    @Published var deleted: [Deleted] = []
+    @Published var sort = Sort.newest
 
     private let work = DispatchQueue(label: "index")
     private let index: Index?
@@ -48,13 +53,19 @@ final class Library: ObservableObject {
         indexing = true
         cloud = CloudState.read()
         work.async {
-            index.update(archive: Paths.archive)
+            let del = Deletion()
+            let gone = (try? del.list()) ?? []
+            index.update(archive: Paths.archive, skip: Set(gone.map(\.id)))
             let all = index.sessions()
+            let sizes = Dictionary(uniqueKeysWithValues: all.filter { $0.parent.isEmpty && !$0.promptsOnly }
+                .map { ($0.id, del.size($0)) })
             let log = try? FileManager.default.attributesOfItem(
                 atPath: Paths.archive.appending(path: ".last-ok").path)
             DispatchQueue.main.async {
                 self.sessions = all.filter { $0.parent.isEmpty }
                 self.subagents = Dictionary(grouping: all.filter { !$0.parent.isEmpty }, by: \.parent)
+                self.sizes = sizes
+                self.deleted = gone.sorted { $0.date > $1.date }
                 self.lastBackup = log?[.modificationDate] as? Date
                 self.indexing = false
             }
@@ -94,9 +105,14 @@ final class Library: ObservableObject {
     }
 
     func shown(_ f: Filter) -> [Session] {
-        sessions.filter { s in
+        let l = sessions.filter { s in
             matches(s, f) && (query.isEmpty || hits[s.id] != nil
                               || title(s).localizedCaseInsensitiveContains(query))
+        }
+        switch sort {
+        case .newest: return l
+        case .largest: return l.sorted { sizes[$0.id] ?? 0 > sizes[$1.id] ?? 0 }
+        case .title: return l.sorted { title($0).localizedStandardCompare(title($1)) == .orderedAscending }
         }
     }
 
@@ -161,12 +177,40 @@ final class Library: ObservableObject {
                 do {
                     let r = try Importer.run(u, archive: Paths.archive)
                     lines.append("\(u.lastPathComponent): \(r.added) new, \(r.updated) updated, \(r.same) unchanged"
-                                 + (r.skipped > 0 ? ", \(r.skipped) not recognised" : ""))
+                                 + (r.skipped > 0 ? ", \(r.skipped) not recognised" : "")
+                                 + (r.deleted > 0 ? ", \(r.deleted) skipped because you deleted them" : ""))
                 } catch { lines.append("\(u.lastPathComponent): \(error.localizedDescription)") }
             }
             DispatchQueue.main.async {
                 self.importing = false
                 self.alert = lines.joined(separator: "\n")
+                self.refresh()
+            }
+        }
+    }
+
+    func delete(_ s: Session, everywhere: Bool) {
+        let t = title(s)
+        work.async {
+            var msg: String?
+            do { try Deletion().delete(s, title: t, everywhere: everywhere) }
+            catch { msg = error.localizedDescription }
+            DispatchQueue.main.async {
+                if let msg { self.alert = msg }
+                self.refresh()
+            }
+        }
+    }
+
+    func undelete(_ d: Deleted) {
+        work.async {
+            var msg: String?
+            do {
+                let n = try Deletion().restore(d.id)
+                if n > 0 { msg = "\(n) file(s) were no longer in the Trash. If Claude Code still has the session, the next backup brings it back." }
+            } catch { msg = error.localizedDescription }
+            DispatchQueue.main.async {
+                if let msg { self.alert = msg }
                 self.refresh()
             }
         }

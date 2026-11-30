@@ -13,12 +13,14 @@ No account, no server, no analytics. The app itself never goes online.
 ## What it does
 
 - **Archive:** a background job copies Claude Code history to `~/ClaudeHistory`. Every hour by default, you can change
-  it in Settings. Nothing is deleted from there, and if a file is rewritten the old version is kept
+  it in Settings. Nothing is deleted from there unless you do it, and if a file is rewritten the old version is kept
 - **Read and search:** full text search, code blocks, tables, images, tool calls and subagents. Very long tool output
   is only searchable up to the first 4000 characters
 - **Lost sessions:** Claude Code keeps a log of typed prompts for longer than the sessions, so the prompts of deleted
   sessions still show up. The replies are gone
 - **Organise:** projects, stars, renaming, export to Markdown
+- **Size and location:** how big each chat is, and where its files are
+- **Delete:** to the Trash, from Session Vault only or from Claude Code too. Deleted chats aren't backed up again
 - **Resume:** continues a session in Terminal, and puts the file back first if Claude Code deleted it
 - **Import:** the official data exports from Claude and ChatGPT
 - **Off-site backup:** encrypted with [restic](https://restic.net) into any folder, like iCloud Drive, Google Drive or a
@@ -49,6 +51,7 @@ Tests: `./scripts/test.sh`
 - The importers were written from descriptions of the export formats and tested on samples. If a real export doesn't
   work, open an issue, but don't attach your chats
 - Only the visible branch of a ChatGPT chat is shown. The original zip is kept too
+- Deleting a chat doesn't remove it from off-site backups made earlier, or from an imported zip
 - I haven't added Gemini yet
 - The app is signed ad-hoc, not notarized
 

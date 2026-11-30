@@ -40,6 +40,15 @@ struct MainView: View {
             }
             .navigationSplitViewColumnWidth(min: 260, ideal: 320)
             .navigationTitle("Session Vault")
+            .toolbar {
+                Menu {
+                    Picker("Sort", selection: $lib.sort) {
+                        ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                } label: { Image(systemName: "arrow.up.arrow.down") }
+                .help("Sort")
+            }
             .overlay {
                 if lib.shown(filter ?? .all).isEmpty {
                     ContentUnavailableView(lib.indexing ? "Reading history…" : "No sessions", systemImage: "tray")
@@ -121,6 +130,7 @@ struct MainView: View {
 struct SessionRow: View {
     @EnvironmentObject var lib: Library
     let s: Session
+    @State private var deleting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -136,6 +146,7 @@ struct SessionRow: View {
             HStack(spacing: 6) {
                 if s.source != .code { Image(systemName: s.source.icon) }
                 Text(s.last.formatted(date: .abbreviated, time: .omitted))
+                if let n = lib.sizes[s.id] { Text("· \(bytes(n))") }
                 Text("· \(s.prompts) prompt\(s.prompts == 1 ? "" : "s")")
                 if s.promptsOnly { Text("· replies lost").foregroundStyle(.orange) }
             }
@@ -149,7 +160,10 @@ struct SessionRow: View {
                 Button("None") { lib.change(s.id) { $0.project = nil } }
             }
             if !s.promptsOnly && s.source == .code { Button("Resume in Terminal") { lib.resume(s) } }
+            Divider()
+            Button("Delete…", role: .destructive) { deleting = true }
         }
+        .sheet(isPresented: $deleting) { DeleteSheet(s: s).environmentObject(lib) }
     }
 }
 
@@ -162,6 +176,8 @@ struct DetailView: View {
     @AppStorage("showTools") private var showTools = true
     @AppStorage("showThinking") private var showThinking = false
     @State private var renaming = false
+    @State private var info = false
+    @State private var deleting = false
     @State private var name = ""
 
     private var shown: Session { current ?? session }
@@ -235,12 +251,20 @@ struct DetailView: View {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shown.path)])
                         }
                     }
+                    Divider()
+                    Button("Delete…", role: .destructive) { deleting = true }
                 } label: { Image(systemName: "ellipsis.circle") }
+                Button { info = true } label: { Image(systemName: "info.circle") }
+                    .help("Size and location")
+                    .popover(isPresented: $info, arrowEdge: .bottom) {
+                        InfoView(s: shown).environmentObject(lib)
+                    }
                 Button { lib.resume(session) } label: { Label("Resume", systemImage: "play.fill") }
                     .disabled(session.promptsOnly || session.source != .code).help("Continue this session in Terminal")
             }
         }
         .navigationTitle(lib.title(session))
+        .sheet(isPresented: $deleting) { DeleteSheet(s: session).environmentObject(lib) }
         .alert("Rename", isPresented: $renaming) {
             TextField("Title", text: $name)
             Button("Save") { lib.change(session.id) { $0.title = name.isEmpty ? nil : name } }

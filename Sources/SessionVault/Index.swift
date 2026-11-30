@@ -115,7 +115,7 @@ final class Index {
     }
 
     /// Brings the index in line with the archive. Only changed files are read again.
-    func update(archive: URL) {
+    func update(archive: URL, skip: Set<String> = []) {
         let fm = FileManager.default
         var known: [String: (Int, Double)] = [:]
         _ = run("SELECT id,size,mtime FROM s") { st -> Int? in
@@ -135,6 +135,7 @@ final class Index {
             let name = f.deletingPathExtension().lastPathComponent
             let parent = sub ? Array(parts)[1] : ""
             let id = sub ? "\(parent)/\(name)" : name
+            if skip.contains(id) || skip.contains(parent) { continue }
             live.insert(id)
             let size = v.fileSize ?? 0, mtime = v.contentModificationDate?.timeIntervalSince1970 ?? 0
             if let k = known[id], k.0 == size, k.1 == mtime { continue }
@@ -147,6 +148,7 @@ final class Index {
             where f.pathExtension == "jsonl" {
                 guard let v = try? f.resourceValues(forKeys: Set(keys)) else { continue }
                 let id = "\(src):" + f.deletingPathExtension().lastPathComponent
+                if skip.contains(id) { continue }
                 live.insert(id)
                 let size = v.fileSize ?? 0, mtime = v.contentModificationDate?.timeIntervalSince1970 ?? 0
                 if let k = known[id], k.0 == size, k.1 == mtime { continue }
@@ -155,7 +157,7 @@ final class Index {
             }
         }
         let log = archive.appending(path: "history.jsonl")
-        for (id, t) in Transcript.promptLog(log) where !live.contains(id) {
+        for (id, t) in Transcript.promptLog(log) where !live.contains(id) && !skip.contains(id) {
             live.insert(id)
             let mtime = t.last?.timeIntervalSince1970 ?? 0
             if let k = known[id], k.0 == t.items.count, k.1 == mtime { continue }

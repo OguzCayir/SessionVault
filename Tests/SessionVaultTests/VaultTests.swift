@@ -161,3 +161,106 @@ private let gptExport = #"""
     #expect(!Cloud.valid("short"))
     #expect(!Cloud.valid("aaaaaaaaaaaaaaaaaaaaaa\nrm"))
 }
+
+private let sid = "11111111-1111-1111-1111-111111111111"
+
+/// Archive and ~/.claude with the same session, and a second one that must survive.
+private func deletionSetup() throws -> (Deletion, Session, URL) {
+    let fm = FileManager.default
+    let (a, f) = try archive()
+    let c = try temp(), bin = try temp()
+    let cp = c.appending(path: "projects/-tmp-x")
+    try fm.createDirectory(at: cp, withIntermediateDirectories: true)
+    try fm.createDirectory(at: a.appending(path: "file-history/\(sid)"), withIntermediateDirectories: true)
+    try "snap".write(to: a.appending(path: "file-history/\(sid)/1"), atomically: true, encoding: .utf8)
+    try fm.copyItem(at: f, to: cp.appending(path: "\(sid).jsonl"))
+    try "{}".write(to: cp.appending(path: "other.jsonl"), atomically: true, encoding: .utf8)
+    let log = "{\"display\":\"mine\",\"sessionId\":\"\(sid)\",\"timestamp\":1}\n{\"display\":\"lost\",\"sessionId\":\"gone\",\"timestamp\":2}\nnot json\n"
+    for d in [a, c] { try log.write(to: d.appending(path: "history.jsonl"), atomically: true, encoding: .utf8) }
+    let i = try Index(a.appending(path: "i.db"))
+    i.update(archive: a)
+    var d = Deletion()
+    d.archive = a
+    d.claude = c
+    d.trash = { u in
+        let t = bin.appending(path: UUID().uuidString)
+        try fm.moveItem(at: u, to: t)
+        return t
+    }
+    return (d, try #require(i.sessions().first { $0.id == sid }), f)
+}
+
+@Test func deleteFromVaultOnly() throws {
+    let (d, s, f) = try deletionSetup()
+    let fm = FileManager.default
+    #expect(d.size(s) == (try Data(contentsOf: f).count) + 4)
+    try d.delete(s, title: "t", everywhere: false)
+    #expect(!fm.fileExists(atPath: f.path))
+    #expect(fm.fileExists(atPath: d.claude.appending(path: "projects/-tmp-x/\(sid).jsonl").path))
+    #expect(try String(contentsOf: d.claude.appending(path: "history.jsonl"), encoding: .utf8).contains("mine"))
+    // neither the index, the prompt log nor the real backup script brings it back
+    let i = try Index(d.archive.appending(path: "i.db"))
+    i.update(archive: d.archive, skip: d.ids)
+    #expect(i.sessions().map(\.id) == ["gone"])
+    #expect(i.search("zebra").isEmpty)
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../archive.py").standardized
+    let env = ["CLAUDE_SRC=\(d.claude.path)", "CLAUDE_ARCHIVE=\(d.archive.path)"]
+    #expect(Cloud.shell("/usr/bin/env", env + [Agent.python, "-B", script.path]).0 == 0)
+    #expect(!fm.fileExists(atPath: f.path))
+    #expect(fm.fileExists(atPath: d.archive.appending(path: "projects/-tmp-x/other.jsonl").path))
+    #expect(try d.restore(sid) == 0)
+    #expect(fm.fileExists(atPath: f.path) && d.ids.isEmpty)
+    #expect(fm.fileExists(atPath: d.archive.appending(path: "file-history/\(sid)/1").path))
+}
+
+@Test func deleteEverywhere() throws {
+    let (d, s, f) = try deletionSetup()
+    let fm = FileManager.default
+    let mine = d.claude.appending(path: "projects/-tmp-x/\(sid).jsonl")
+    try d.delete(s, title: "t", everywhere: true)
+    #expect(!fm.fileExists(atPath: f.path) && !fm.fileExists(atPath: mine.path))
+    #expect(fm.fileExists(atPath: d.claude.appending(path: "projects/-tmp-x/other.jsonl").path))
+    for r in [d.archive, d.claude] {
+        #expect(try String(contentsOf: r.appending(path: "history.jsonl"), encoding: .utf8)
+                == "{\"display\":\"lost\",\"sessionId\":\"gone\",\"timestamp\":2}\nnot json\n")
+    }
+    #expect(try d.list().first?.promptsRemoved == true)
+    #expect(try d.restore(sid) == 0)
+    #expect(fm.fileExists(atPath: f.path) && fm.fileExists(atPath: mine.path))
+}
+
+@Test func deleteRefusesOpenSessionAndRunningBackup() throws {
+    let (d, s, f) = try deletionSetup()
+    let dir = d.claude.appending(path: "sessions")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let open1 = dir.appending(path: "1.json")
+    try "{\"sessionId\":\"\(sid)\",\"pid\":\(getpid())}".write(to: open1, atomically: true, encoding: .utf8)
+    #expect(throws: (any Error).self) { try d.delete(s, title: "t", everywhere: true) }
+    try FileManager.default.removeItem(at: open1)
+    let fd = open(d.archive.appending(path: ".lock").path, O_RDWR | O_CREAT, 0o600)
+    flock(fd, LOCK_EX)
+    #expect(throws: (any Error).self) { try d.delete(s, title: "t", everywhere: true) }
+    close(fd)
+    #expect(FileManager.default.fileExists(atPath: f.path) && d.ids.isEmpty)
+    // a failing Trash leaves everything as it was
+    var bad = d
+    bad.trash = { _ in throw CocoaError(.fileWriteNoPermission) }
+    #expect(throws: (any Error).self) { try bad.delete(s, title: "t", everywhere: true) }
+    #expect(FileManager.default.fileExists(atPath: f.path) && d.ids.isEmpty)
+}
+
+@Test func importSkipsDeleted() throws {
+    let a = try temp(), f = try temp().appending(path: "conversations.json")
+    try claudeExport.write(to: f, atomically: true, encoding: .utf8)
+    _ = try Importer.run(f, archive: a)
+    let i = try Index(a.appending(path: "i.db"))
+    i.update(archive: a)
+    var d = Deletion()
+    d.archive = a
+    d.claude = try temp()
+    let bin = try temp()
+    d.trash = { u in let t = bin.appending(path: UUID().uuidString); try FileManager.default.moveItem(at: u, to: t); return t }
+    try d.delete(try #require(i.sessions().first), title: "t", everywhere: false)
+    let r = try Importer.run(f, archive: a)
+    #expect(r.deleted == 1 && r.added == 0)
+}

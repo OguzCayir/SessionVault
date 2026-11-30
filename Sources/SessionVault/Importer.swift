@@ -4,7 +4,7 @@ import Foundation
 /// Reads the official data exports from Claude and ChatGPT and saves each chat
 /// in the same line format as a Claude Code transcript.
 enum Importer {
-    struct Result { var added = 0, updated = 0, same = 0, skipped = 0 }
+    struct Result { var added = 0, updated = 0, same = 0, skipped = 0, deleted = 0 }
     struct Problem: LocalizedError { let errorDescription: String? }
 
     static func run(_ file: URL, archive: URL) throws -> Result {
@@ -35,6 +35,9 @@ enum Importer {
             ($0.lastPathComponent.hasPrefix("conversations") || files.count == 1)
         }
         var result = Result(), known = false
+        var del = Deletion()
+        del.archive = archive
+        let gone = del.ids
         for j in jsons {
             guard let list = try JSONSerialization.jsonObject(with: Data(contentsOf: j)) as? [[String: Any]] else { continue }
             for c in list {
@@ -44,6 +47,7 @@ enum Importer {
                 else { result.skipped += 1; continue }
                 known = true
                 guard let (source, id, lines) = made else { result.skipped += 1; continue }
+                if gone.contains("\(source):\(id)") { result.deleted += 1; continue }
                 try save(source, id, lines, archive, &result)
             }
         }

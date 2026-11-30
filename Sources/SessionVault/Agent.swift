@@ -77,7 +77,7 @@ struct SettingsView: View {
                     if !Agent.choices.contains(where: { $0.1 == every }) { Text("\(every / 60) minutes").tag(every) }
                 }
                 .disabled(!on)
-                LabeledContent("Archive") {
+                LabeledContent("Archive, \(bytes(lib.sizes.values.reduce(0, +))) of sessions") {
                     Button("Show in Finder") { NSWorkspace.shared.open(Paths.archive) }
                 }
             }
@@ -95,8 +95,18 @@ struct SettingsView: View {
                     }
                 }
             }
+            if !lib.deleted.isEmpty {
+                Section("Deleted") {
+                    ForEach(lib.deleted) { d in
+                        LabeledContent(d.title) {
+                            Button("Restore") { lib.undelete(d) }
+                                .help(d.promptsRemoved ? "Prompts removed from the log don't come back" : "")
+                        }
+                    }
+                }
+            }
         }
-        .formStyle(.grouped).frame(width: 520, height: 400)
+        .formStyle(.grouped).frame(width: 520, height: 460)
         .onAppear { on = Agent.installed; every = Agent.interval }
         .onDisappear { key = nil }
         .sheet(isPresented: $sheet) { CloudSheet().environmentObject(lib) }

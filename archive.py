@@ -5,6 +5,7 @@ Nothing in the archive is deleted. If a source file grows, only the new part is
 appended. If it was rewritten or shortened, the old copy is kept in _versions.
 """
 import fcntl
+import json
 import os
 import shutil
 import sys
@@ -68,6 +69,22 @@ def archive(src, dst):
     return "rewritten"
 
 
+def deleted():
+    """Sessions deleted in the app. They must not be copied back."""
+    try:
+        return {d["id"] for d in json.loads((DST / "_app" / "deleted.json").read_text())}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def session_of(rel):
+    """projects/<folder>/<id>.jsonl, projects/<folder>/<id>/... or file-history/<id>/..."""
+    p = rel.parts
+    if p[0] == "projects" and len(p) > 2:
+        return p[2].removesuffix(".jsonl")
+    return p[1] if p[0] == "file-history" and len(p) > 1 else None
+
+
 def files():
     for item in ITEMS:
         p = SRC / item
@@ -89,7 +106,10 @@ def main():
     except OSError:
         return 0
     counts, errors = {}, 0
+    skip = deleted()
     for f in files():
+        if session_of(f.relative_to(SRC)) in skip:
+            continue
         try:
             r = archive(f, DST / f.relative_to(SRC))
             if r:
